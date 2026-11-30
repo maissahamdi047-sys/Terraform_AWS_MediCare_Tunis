@@ -1,0 +1,272 @@
+#!/bin/bash
+# EC2 #1 - Nginx en HTTPS (certificat auto-signe pour le PoC) + agent CloudWatch
+set -uo pipefail
+exec > >(tee -a /var/log/user-data.log) 2>&1
+
+dnf install -y nginx openssl amazon-cloudwatch-agent
+
+mkdir -p /etc/nginx/ssl /etc/nginx/api.d /usr/share/nginx/html/assets
+openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
+  -keyout /etc/nginx/ssl/server.key -out /etc/nginx/ssl/server.crt \
+  -subj "/CN=${project}/O=Tek-Up PoC"
+chmod 600 /etc/nginx/ssl/server.key
+
+# ---------------- Site statique : HTML + CSS + JS separes (CSP stricte, aucun script inline) ----------------
+cat > /usr/share/nginx/html/index.html <<'HTML'
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediCare Tunis</title><link rel="stylesheet" href="/assets/app.css"></head>
+<body>
+<header><h1>MediCare Tunis</h1><div id="bar" hidden><span id="who"></span> <button id="out" type="button">Déconnexion</button></div></header>
+<main>
+<section id="login">
+<h2>Connexion</h2>
+<form id="f" autocomplete="off">
+<input id="u" placeholder="Identifiant" required maxlength="40">
+<input id="p" type="password" placeholder="Mot de passe" required maxlength="100">
+<button type="submit">Se connecter</button> <span id="err" class="ko"></span>
+</form>
+<p class="mu">Comptes de démonstration (données fictives) :</p>
+<table><tr><th>Rôle</th><th>Identifiant</th><th>Mot de passe</th></tr>
+<tr><td>Client</td><td>ahmed ou fatma</td><td>Client#2026</td></tr>
+<tr><td>Secrétaire</td><td>sonia</td><td>Secret#2026</td></tr>
+<tr><td>Médecin</td><td>dr.benali</td><td>Medecin#2026</td></tr></table>
+<details id="reg"><summary>Pas encore de compte ? Créer un compte client</summary>
+<form id="rf" autocomplete="off">
+<input id="rn" placeholder="Nom complet" required maxlength="60">
+<input id="rt" placeholder="Téléphone" required maxlength="15" inputmode="tel">
+<input id="ru" placeholder="Identifiant (3 à 20 caractères)" required maxlength="20">
+<input id="rpw" type="password" placeholder="Mot de passe (8 caractères min.)" required minlength="8" maxlength="100">
+<button type="submit">Créer mon compte</button> <span id="rerr" class="ko"></span>
+</form></details>
+</section>
+<section id="app" hidden><div id="main"></div><p id="msg" role="status"></p></section>
+</main>
+<script src="/assets/app.js"></script>
+</body></html>
+HTML
+
+cat > /usr/share/nginx/html/assets/app.css <<'CSS'
+body{font-family:system-ui,"Segoe UI",sans-serif;max-width:760px;margin:0 auto;padding:16px;line-height:1.5;color:#1b1f24;background:#fff}
+@media(prefers-color-scheme:dark){body{background:#14171b;color:#e8ebef}input,select,textarea{background:#1d2227;color:#e8ebef}}
+[hidden]{display:none!important}
+header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #8884;margin-bottom:12px}
+h1{font-size:24px;margin:8px 0}h2{font-size:18px;margin:20px 0 6px}
+table{width:100%;border-collapse:collapse;margin:6px 0}th,td{text-align:left;padding:6px;border-bottom:1px solid #8884}
+input,select,textarea{font:inherit;padding:6px;margin:0 6px 6px 0;border:1px solid #8886;border-radius:6px}
+textarea{width:100%;box-sizing:border-box}
+button{font:inherit;padding:6px 12px;margin:0 6px 6px 0;border:1px solid #185fa5;border-radius:6px;background:none;color:#185fa5;cursor:pointer}
+.ko{color:#a32d2d}.ok{color:#0f6e3f}.mu{opacity:.7}
+details{margin:16px 0}summary{cursor:pointer;color:#185fa5}
+CSS
+
+cat > /usr/share/nginx/html/assets/app.js <<'JS'
+(function () {
+  "use strict";
+  var $ = function (i) { return document.getElementById(i); };
+  var me = null;
+  var ST = { confirme: "Confirmé", demande: "En attente" };
+  function el(t, x, c) { var e = document.createElement(t); if (x !== undefined) { e.textContent = x; } if (c) { e.className = c; } return e; }
+  function api(p, m, b) {
+    return fetch("/api" + p, { method: m || "GET", cache: "no-store", headers: { "Content-Type": "application/json", "X-Requested-With": "medicare" }, body: b ? JSON.stringify(b) : undefined })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (r.status === 401 && me && p !== "/login") { me = null; screen(false, "Session expirée."); }
+          return { s: r.status, d: d };
+        });
+      }).catch(function () { return { s: 0, d: {} }; });
+  }
+  function say(t, ok) { $("msg").textContent = t; $("msg").className = ok ? "ok" : "ko"; }
+  function screen(inApp, err) {
+    $("login").hidden = inApp; $("app").hidden = !inApp; $("bar").hidden = !inApp;
+    $("err").textContent = err || ""; $("p").value = ""; $("rpw").value = ""; $("rerr").textContent = ""; say("", true);
+  }
+  function box(title) { var d = el("div"); d.appendChild(el("h2", title)); $("main").appendChild(d); return d; }
+  function table(into, heads, rows) {
+    var t = el("table"), h = el("tr");
+    heads.forEach(function (x) { h.appendChild(el("th", x)); });
+    t.appendChild(h);
+    rows.forEach(function (r) {
+      var tr = el("tr");
+      r.forEach(function (c) { var td = el("td"); if (typeof c === "string") { td.textContent = c; } else { td.appendChild(c); } tr.appendChild(td); });
+      t.appendChild(tr);
+    });
+    into.appendChild(t);
+  }
+  function button(text, fn) { var b = el("button", text); b.type = "button"; b.addEventListener("click", fn); return b; }
+  function rdvForm(into, patients) {
+    var f = el("form"), sel = null;
+    if (patients) { sel = el("select"); patients.forEach(function (p) { var o = el("option", p.nom); o.value = p.id; sel.appendChild(o); }); f.appendChild(sel); }
+    var d = el("input"); d.type = "datetime-local"; d.required = true;
+    var m = el("input"); m.placeholder = "Motif"; m.required = true; m.maxLength = 80;
+    var b = el("button", "Ajouter"); b.type = "submit";
+    f.appendChild(d); f.appendChild(m); f.appendChild(b);
+    f.addEventListener("submit", function (e) {
+      e.preventDefault();
+      api("/rdv", "POST", { patient: sel ? parseInt(sel.value, 10) : undefined, date: d.value.replace("T", " "), motif: m.value }).then(function (r) {
+        if (r.s === 201) { start(); } else { say("Erreur (HTTP " + r.s + ")", false); }
+      });
+    });
+    into.appendChild(f);
+  }
+  function rdvList(into, withConfirm) {
+    return api("/rdv").then(function (r) {
+      var rows = (r.d || []).map(function (x) {
+        var row = [x.date, x.patient, x.motif, ST[x.statut] || x.statut];
+        if (withConfirm) { row.push(x.statut === "demande" ? button("Confirmer", function () { api("/rdv/" + x.id + "/confirm", "POST", {}).then(start); }) : ""); }
+        return row;
+      });
+      table(into, ["Date", "Patient", "Motif", "Statut"].concat(withConfirm ? [""] : []), rows);
+    });
+  }
+  function tryDenied(into, label, path, method, body) {
+    into.appendChild(button(label, function () {
+      api(path, method, body).then(function (r) { say(r.s === 403 ? "HTTP 403 : accès refusé par le serveur (action journalisée)." : "HTTP " + r.s, r.s === 403); });
+    }));
+  }
+
+  function client() {
+    api("/patients").then(function (r) {
+      var p = (r.d || [])[0]; if (!p) { return; }
+      var b = box("Mon dossier");
+      table(b, ["Nom", "Téléphone", "Diagnostic", "Traitement"], [[p.nom, p.tel, p.diagnostic, p.traitement]]);
+      tryDenied(b, "Essayer d'ouvrir le dossier d'un autre patient", "/patients/" + (p.id === 1 ? 2 : 1), "GET");
+    });
+    var b2 = box("Mes rendez-vous"); rdvList(b2, false);
+    var b3 = box("Demander un rendez-vous"); rdvForm(b3, null);
+  }
+  function secretaire() {
+    api("/patients").then(function (r) {
+      var b = box("Patients (informations administratives)");
+      table(b, ["Nom", "Téléphone", "N° CNAM"], (r.d || []).map(function (p) { return [p.nom, p.tel, p.cnam]; }));
+      tryDenied(b, "Essayer d'écrire une note médicale", "/patients/1/notes", "POST", { text: "test" });
+      var b3 = box("Nouveau rendez-vous"); rdvForm(b3, r.d || []);
+    });
+    var b2 = box("Rendez-vous"); rdvList(b2, true);
+  }
+  function medecin() {
+    var dossier = el("div");
+    function open(id) {
+      api("/patients/" + id).then(function (r) {
+        var p = r.d; dossier.textContent = "";
+        dossier.appendChild(el("h2", "Dossier de " + p.nom));
+        table(dossier, ["Diagnostic", "Traitement"], [[p.diagnostic, p.traitement]]);
+        (p.notes || []).forEach(function (n) { dossier.appendChild(el("p", n.t + " : " + n.x)); });
+        var ta = el("textarea"); ta.maxLength = 500; ta.placeholder = "Nouvelle note de consultation";
+        dossier.appendChild(ta);
+        dossier.appendChild(button("Enregistrer la note", function () {
+          if (ta.value.trim()) { api("/patients/" + id + "/notes", "POST", { text: ta.value }).then(function () { open(id); }); }
+        }));
+      });
+    }
+    api("/patients").then(function (r) {
+      var b = box("Patients");
+      table(b, ["Nom", "Diagnostic", ""], (r.d || []).map(function (p) { return [p.nom, p.diagnostic, button("Ouvrir le dossier", function () { open(p.id); })]; }));
+      b.appendChild(dossier);
+    });
+    var b2 = box("Rendez-vous"); rdvList(b2, false);
+  }
+
+  function start() {
+    $("main").textContent = "";
+    $("who").textContent = me.name + " (" + { client: "Client", secretaire: "Secrétaire", medecin: "Médecin" }[me.role] + ")";
+    screen(true, ""); say("", true);
+    ({ client: client, secretaire: secretaire, medecin: medecin })[me.role]();
+  }
+  $("f").addEventListener("submit", function (e) {
+    e.preventDefault();
+    api("/login", "POST", { username: $("u").value.trim(), password: $("p").value }).then(function (r) {
+      if (r.s === 200) { me = r.d; start(); } else { screen(false, r.s === 429 ? "Compte verrouillé 60 s (trop d'échecs)." : "Identifiants invalides."); }
+    });
+  });
+  $("rf").addEventListener("submit", function (e) {
+    e.preventDefault();
+    api("/register", "POST", { nom: $("rn").value, tel: $("rt").value, username: $("ru").value, password: $("rpw").value }).then(function (r) {
+      if (r.s === 201) { me = r.d; start(); return; }
+      $("rerr").textContent = { 409: "Cet identifiant existe déjà.", 429: "Trop de tentatives, réessayez plus tard.", 503: "Inscriptions fermées (démo pleine)." }[r.s]
+        || "Vérifiez : identifiant 3-20 caractères (minuscules, chiffres, . _ -), téléphone 8-15 chiffres, mot de passe 8 caractères avec lettre et chiffre.";
+    });
+  });
+  $("out").addEventListener("click", function () { api("/logout", "POST").then(function () { me = null; screen(false, ""); }); });
+  api("/me").then(function (r) { if (r.s === 200) { me = r.d; start(); } else { screen(false, ""); } });
+})();
+JS
+
+cat > /etc/nginx/conf.d/poc.conf <<'NGINX'
+server_tokens off;
+server {
+  listen 443 ssl;
+  server_name _;
+  ssl_certificate     /etc/nginx/ssl/server.crt;
+  ssl_certificate_key /etc/nginx/ssl/server.key;
+  ssl_protocols TLSv1.2 TLSv1.3;
+  add_header Strict-Transport-Security "max-age=31536000" always;
+  add_header X-Content-Type-Options nosniff always;
+  add_header X-Frame-Options DENY always;
+  add_header Referrer-Policy no-referrer always;
+  add_header Permissions-Policy "geolocation=(), camera=(), microphone=()" always;
+  add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" always;
+
+  location = /healthz {
+    access_log off;
+    default_type text/plain;
+    return 200 "ok\n";
+  }
+
+  location / {
+    root /usr/share/nginx/html;
+    index index.html;
+  }
+
+  # /api/ est ajoute plus bas, une fois le certificat de l'application recupere (TLS verifie).
+  include /etc/nginx/api.d/*.conf;
+}
+NGINX
+
+cat > /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json <<'CWA'
+{
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          { "file_path": "/var/log/nginx/access.log", "log_group_name": "${log_group}", "log_stream_name": "{instance_id}/nginx-access" },
+          { "file_path": "/var/log/nginx/error.log",  "log_group_name": "${log_group}", "log_stream_name": "{instance_id}/nginx-error" },
+          { "file_path": "/var/log/secure",           "log_group_name": "${log_group}", "log_stream_name": "{instance_id}/secure" }
+        ]
+      }
+    }
+  }
+}
+CWA
+
+systemctl enable --now nginx
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s \
+  -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+
+# --- Appels internes : TLS avec verification du certificat de l'EC2 #2 (nom app.internal) ---
+echo "${app_ip} app.internal" >> /etc/hosts
+for i in $(seq 1 60); do
+  aws s3 cp "s3://${bucket}/tls/app.crt" /etc/nginx/ssl/app.crt --region "${region}" --only-show-errors
+  if echo | timeout 10 openssl s_client -connect app.internal:8443 -servername app.internal -CAfile /etc/nginx/ssl/app.crt -verify_hostname app.internal -verify_return_error 2>/dev/null | grep -q "Verification: OK"; then break; fi
+  sleep 15
+done
+
+if [ -s /etc/nginx/ssl/app.crt ]; then
+  cat > /etc/nginx/api.d/api.conf <<'API'
+location /api/ {
+  proxy_pass https://app.internal:8443/;
+  proxy_ssl_server_name on;
+  proxy_ssl_verify on;
+  proxy_ssl_trusted_certificate /etc/nginx/ssl/app.crt;
+  proxy_ssl_protocols TLSv1.2 TLSv1.3;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $http_x_forwarded_for;
+  proxy_read_timeout 10s;
+  client_max_body_size 4k;
+  proxy_connect_timeout 5s;
+}
+API
+  nginx -t && systemctl reload nginx
+else
+  echo "Certificat de l'application introuvable : /api/ reste desactive (echec ferme)."
+fi

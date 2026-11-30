@@ -1,0 +1,27 @@
+# Copier ce fichier en terraform.tfvars puis modifier
+alert_email  = "votre.email@exemple.com"
+project_name = "medicare-tunis"
+aws_region   = "us-east-1"
+
+# SSH ferme par defaut. Pour l'ouvrir temporairement a votre IP uniquement :
+# ssh_allowed_cidrs = ["203.0.113.10/32"]
+
+# Mettre a false ce qui n'est pas disponible dans votre Learner Lab :
+# enable_backup                   = false
+# enable_guardduty                = false
+# enable_config                   = false
+# enable_cloudtrail_to_cloudwatch = false
+# create_config_recorder  = true     # seulement si le compte n'a AUCUN enregistreur Config
+# create_config_service_linked_role = true   # si AWSServiceRoleForConfig n'existe pas encore
+
+# --- Architecture cible (valeurs par defaut = tout active sauf l'identite) ---
+# enable_alb_waf          = false   # sans ALB/WAF : l'EC2 #1 est exposee directement en HTTPS
+# enable_cloudfront       = false   # ALB + WAF seuls (certificat auto-signe)
+# enable_security_hub     = false   # essai 30 jours, parfois refuse par le Lab
+# enable_inspector        = true    # refuse par le Lab (inspector2:Enable) : false par defaut
+# enable_flow_logs        = false
+# enable_auto_containment = false   # n'isole plus automatiquement les EC2 compromises
+
+# Compte AWS standard UNIQUEMENT (impossible dans le Learner Lab) :
+# enable_custom_iam       = true    # roles dedies + roles humains avec MFA
+# enable_identity_center  = true    # necessite AWS Organizations

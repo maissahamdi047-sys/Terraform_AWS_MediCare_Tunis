@@ -1,0 +1,306 @@
+#!/bin/bash
+# EC2 #2 - application interne en TLS (port 8443), sans acces Internet.
+# - genere son certificat (SAN app.internal) et publie UNIQUEMENT la partie publique dans S3
+#   (via l'endpoint Gateway) pour que l'EC2 #1 puisse verifier l'identite du serveur ;
+# - ecrit un "heartbeat" chiffre (KMS) dans S3.
+set -uo pipefail
+exec > >(tee -a /var/log/user-data.log) 2>&1
+
+mkdir -p /opt/app/tls
+openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
+  -keyout /opt/app/tls/server.key -out /opt/app/tls/server.crt \
+  -subj "/CN=app.internal/O=Tek-Up PoC" \
+  -addext "subjectAltName=DNS:app.internal" || { echo "openssl a echoue : l'application ne demarre pas (pas de repli sans TLS)"; exit 1; }
+
+cat > /opt/app/app.py <<'PY'
+import json, ssl, hmac, hashlib, base64, os, time, secrets, re, threading
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SECRET = secrets.token_bytes(32)
+LOCK = threading.Lock()
+FAILS, REG = {}, {}
+
+def kdf(p, s):
+    return hashlib.pbkdf2_hmac("sha256", p.encode(), s, 100000)
+
+# Comptes de demonstration (fictifs) : login, mot de passe, role, nom, id patient (clients)
+USERS = {}
+for u, p, r, n, pid in [("ahmed", "Client#2026", "client", "Ahmed Ben Salah", 1),
+                        ("fatma", "Client#2026", "client", "Fatma Trabelsi", 2),
+                        ("sonia", "Secret#2026", "secretaire", "Sonia (secretaire)", 0),
+                        ("dr.benali", "Medecin#2026", "medecin", "Dr Amine Ben Ali", 0)]:
+    s = os.urandom(16)
+    USERS[u] = {"s": s, "h": kdf(p, s), "r": r, "n": n, "p": pid}
+DUMMY = os.urandom(16)
+
+PAT = [
+    {"id": 1, "nom": "Ahmed Ben Salah", "tel": "20 111 222", "cnam": "CNAM-1001",
+     "med": {"diagnostic": "Hypertension", "traitement": "Amlodipine 5 mg"},
+     "notes": [{"t": "2026-11-10", "x": "Tension stable, controle dans 3 mois."}]},
+    {"id": 2, "nom": "Fatma Trabelsi", "tel": "22 333 444", "cnam": "CNAM-1002",
+     "med": {"diagnostic": "Diabete type 2", "traitement": "Metformine 850 mg"}, "notes": []},
+    {"id": 3, "nom": "Mohamed Gharbi", "tel": "55 666 777", "cnam": "CNAM-1003",
+     "med": {"diagnostic": "Asthme", "traitement": "Salbutamol"}, "notes": []},
+]
+RDV = [{"id": 1, "p": 1, "d": "2026-12-02 09:00", "m": "Consultation", "s": "confirme"},
+       {"id": 2, "p": 2, "d": "2026-12-02 09:30", "m": "Suivi", "s": "confirme"}]
+
+def sign(x):
+    return hmac.new(SECRET, x.encode(), hashlib.sha256).hexdigest()
+
+def log(u, ip, act, res):
+    print(json.dumps({"t": time.strftime("%FT%TZ", time.gmtime()), "user": u or "-", "ip": ip, "action": act, "result": res}), flush=True)
+
+def view(p, role):
+    d = {k: p[k] for k in ("id", "nom", "tel", "cnam")}
+    if role != "secretaire":
+        d.update(p["med"])
+    if role == "medecin":
+        d["notes"] = p["notes"]
+    return d
+
+class H(BaseHTTPRequestHandler):
+    server_version, sys_version, timeout = "MediCare", "", 10
+
+    def log_message(self, *a):
+        pass
+
+    def out(self, code, obj=None, cookie=None):
+        b = json.dumps({} if obj is None else obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.send_header("Cache-Control", "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.end_headers()
+        self.wfile.write(b)
+
+    def session(self):
+        m = SimpleCookie(self.headers.get("Cookie", "")).get("mc")
+        if not m or "." not in m.value:
+            return None
+        x, g = m.value.rsplit(".", 1)
+        if not hmac.compare_digest(sign(x), g):
+            return None
+        try:
+            d = json.loads(base64.urlsafe_b64decode(x + "=="))
+        except Exception:
+            return None
+        return d if d["e"] > time.time() else None
+
+    def body(self):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+            d = json.loads(self.rfile.read(n)) if 0 < n <= 2000 else None
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+    def login(self, ip):
+        d = self.body()
+        u, p, t = str(d.get("username", ""))[:40], str(d.get("password", ""))[:100], time.time()
+        with LOCK:
+            f = [x for x in FAILS.get(u, []) if t - x < 300]
+            FAILS[u] = f
+            locked = len(f) >= 5 and t - f[-1] < 60
+        if locked:
+            log(u, ip, "LOGIN", "VERROUILLE")
+            return self.out(429, {"error": "verrouille"})
+        usr = USERS.get(u)
+        good = hmac.compare_digest(kdf(p, usr["s"] if usr else DUMMY), usr["h"] if usr else b"x" * 32) and usr is not None
+        if not good:
+            with LOCK:
+                FAILS[u].append(t)
+            log(u, ip, "LOGIN", "ECHEC")
+            return self.out(401, {"error": "identifiants invalides"})
+        with LOCK:
+            FAILS[u] = []
+        log(u, ip, "LOGIN", "OK")
+        self.out(200, {"role": usr["r"], "name": usr["n"]}, self.cookie(u, usr, t))
+
+    def cookie(self, u, usr, t):
+        x = base64.urlsafe_b64encode(json.dumps({"u": u, "r": usr["r"], "n": usr["n"], "p": usr["p"], "e": t + 900}).encode()).decode().rstrip("=")
+        return "mc=%s.%s; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=900" % (x, sign(x))
+
+    def register(self, ip):
+        """Inscription d'un CLIENT uniquement : le role n'est jamais lu dans la requete."""
+        d, t = self.body(), time.time()
+        u = str(d.get("username", "")).strip().lower()
+        p = str(d.get("password", ""))
+        nom = " ".join(str(d.get("nom", "")).split())
+        tel = str(d.get("tel", "")).strip()
+        with LOCK:
+            r = [x for x in REG.get(ip, []) if t - x < 600]
+            REG[ip] = r
+            limited = len(r) >= 5
+            if not limited:
+                r.append(t)
+        if limited:
+            log(u, ip, "REGISTER", "LIMITE")
+            return self.out(429, {"error": "trop d'inscriptions"})
+        if not (re.fullmatch(r"[a-z0-9._-]{3,20}", u) and re.fullmatch(r"[\w .'-]{2,60}", nom) and re.fullmatch(r"[0-9 +]{8,15}", tel)
+                and 8 <= len(p) <= 100 and re.search(r"[A-Za-z]", p) and re.search(r"\d", p)):
+            return self.out(400, {"error": "donnees invalides"})
+        salt = os.urandom(16)
+        usr = {"s": salt, "h": kdf(p, salt), "r": "client", "n": nom, "p": 0}
+        with LOCK:
+            if u in USERS:
+                code = 409
+            elif len(USERS) >= 60:
+                code = 503
+            else:
+                code = 201
+                usr["p"] = max(x["id"] for x in PAT) + 1
+                PAT.append({"id": usr["p"], "nom": nom, "tel": tel, "cnam": "-",
+                            "med": {"diagnostic": "Non renseigne", "traitement": "Non renseigne"}, "notes": []})
+                USERS[u] = usr
+        log(u, ip, "REGISTER", "OK" if code == 201 else "REFUSE " + str(code))
+        if code != 201:
+            return self.out(code, {"error": "inscription impossible"})
+        self.out(201, {"role": "client", "name": nom}, self.cookie(u, usr, t))
+
+    def route(self, m):
+        path = self.path.split("?")[0]
+        ip = self.headers.get("X-Forwarded-For", "").split(",")[-1].strip() or self.client_address[0]
+        csrf = self.headers.get("X-Requested-With") == "medicare"
+        if m == "GET" and path == "/":
+            return self.out(200, {"service": "${project}-internal-app", "status": "ok"})
+        if m == "POST" and path == "/login":
+            return self.login(ip) if csrf else self.out(403, {"error": "refuse"})
+        if m == "POST" and path == "/register":
+            return self.register(ip) if csrf else self.out(403, {"error": "refuse"})
+        s = self.session()
+        if not s:
+            log(None, ip, m + " " + path, "NON AUTHENTIFIE")
+            return self.out(401, {"error": "connexion requise"})
+        if m == "POST" and not csrf:
+            return self.out(403, {"error": "refuse"})
+        u, role, mine = s["u"], s["r"], s["p"]
+
+        def no():
+            log(u, ip, m + " " + path, "REFUSE role=" + role)
+            self.out(403, {"error": "acces refuse pour votre role"})
+
+        def yes(obj, code=200):
+            log(u, ip, m + " " + path, "OK")
+            self.out(code, obj)
+
+        mt = re.fullmatch(r"/patients/(\d+)(/notes)?", path)
+        pat = next((p for p in PAT if mt and p["id"] == int(mt.group(1))), None)
+        names = {p["id"]: p["nom"] for p in PAT}
+        if m == "GET" and path == "/me":
+            return self.out(200, {"role": role, "name": s["n"]})
+        if m == "POST" and path == "/logout":
+            log(u, ip, "LOGOUT", "OK")
+            return self.out(200, {}, "mc=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0")
+        if m == "GET" and path == "/patients":
+            return yes([view(p, role) for p in PAT if role != "client" or p["id"] == mine])
+        if m == "GET" and mt and not mt.group(2):
+            if role == "client" and int(mt.group(1)) != mine:
+                return no()
+            return yes(view(pat, role)) if pat else self.out(404, {"error": "introuvable"})
+        if m == "POST" and mt and mt.group(2):
+            if role != "medecin":
+                return no()
+            x = str(self.body().get("text", "")).strip()[:500]
+            if not pat or not x:
+                return self.out(400, {"error": "invalide"})
+            pat["notes"].append({"t": time.strftime("%Y-%m-%d", time.gmtime()), "x": x})
+            return yes({"ok": True}, 201)
+        if m == "GET" and path == "/rdv":
+            return yes([{"id": r["id"], "patient": names[r["p"]], "date": r["d"], "motif": r["m"], "statut": r["s"]}
+                        for r in RDV if role != "client" or r["p"] == mine])
+        if m == "POST" and path == "/rdv":
+            if role == "medecin":
+                return no()
+            d = self.body()
+            pid = mine if role == "client" else d.get("patient")
+            dt, mo = str(d.get("date", "")), str(d.get("motif", "")).strip()[:80]
+            if not (pid in names and mo and re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}", dt)):
+                return self.out(400, {"error": "invalide"})
+            RDV.append({"id": len(RDV) + 1, "p": pid, "d": dt, "m": mo, "s": "demande" if role == "client" else "confirme"})
+            return yes({"ok": True}, 201)
+        mc = re.fullmatch(r"/rdv/(\d+)/confirm", path)
+        if m == "POST" and mc:
+            if role != "secretaire":
+                return no()
+            r = next((r for r in RDV if r["id"] == int(mc.group(1))), None)
+            if not r:
+                return self.out(404, {"error": "introuvable"})
+            r["s"] = "confirme"
+            return yes({"ok": True})
+        self.out(404, {"error": "introuvable"})
+
+if __name__ == "__main__":
+    httpd = ThreadingHTTPServer(("0.0.0.0", 8443), H)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain("/opt/app/tls/server.crt", "/opt/app/tls/server.key")
+    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
+    httpd.serve_forever()
+PY
+
+cat > /etc/systemd/system/poc-app.service <<'UNIT'
+[Unit]
+Description=PoC internal app
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/app/app.py
+Restart=always
+User=nobody
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+chmod 644 /opt/app/tls/server.crt
+chown nobody /opt/app/tls/server.key
+chmod 600 /opt/app/tls/server.key
+
+cat > /opt/app/heartbeat.sh <<'HB'
+#!/bin/bash
+TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 60")
+ID=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/instance-id)
+echo "{\"instance\":\"$ID\",\"time\":\"$(date -u +%FT%TZ)\",\"data\":\"fictive\"}" > /tmp/hb.json
+aws s3 cp /tmp/hb.json "s3://${bucket}/heartbeat/$ID.json" --sse aws:kms --sse-kms-key-id "${kms_key_arn}" --region "${region}"
+HB
+chmod +x /opt/app/heartbeat.sh
+
+cat > /etc/systemd/system/poc-heartbeat.service <<'UNIT'
+[Unit]
+Description=Heartbeat vers S3 (via endpoint Gateway)
+
+[Service]
+Type=oneshot
+ExecStart=/opt/app/heartbeat.sh
+UNIT
+
+cat > /etc/systemd/system/poc-heartbeat.timer <<'UNIT'
+[Unit]
+Description=Heartbeat toutes les 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+UNIT
+
+systemctl daemon-reload
+systemctl enable --now poc-app.service poc-heartbeat.timer
+
+# Publication du certificat PUBLIC (jamais la cle privee), avec quelques tentatives.
+for i in $(seq 1 20); do
+  aws s3 cp /opt/app/tls/server.crt "s3://${bucket}/tls/app.crt" \
+    --sse aws:kms --sse-kms-key-id "${kms_key_arn}" --region "${region}" --only-show-errors && break
+  sleep 15
+done

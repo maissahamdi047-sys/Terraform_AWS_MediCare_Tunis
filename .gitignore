@@ -1,0 +1,28 @@
+.terraform/
+.build/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+crash.log
+
+# Terraform sensitive files
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+terraform.tfvars.json
+*.tfplan
+crash.log
+crash.*.log
+
+# Credentials and private keys
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local files
+.DS_Store
+Thumbs.db
