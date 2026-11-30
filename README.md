@@ -1,482 +1,398 @@
-# 🏥 MediCare Tunis — Infrastructure AWS sécurisée avec Terraform
+# Infrastructure AWS sécurisée pour une PME — Terraform
 
-![AWS](https://img.shields.io/badge/Cloud-AWS-orange?logo=amazonaws)
-![Terraform](https://img.shields.io/badge/IaC-Terraform-7B42BC?logo=terraform)
-![Security](https://img.shields.io/badge/Focus-Cloud%20Security-red)
-![Project](https://img.shields.io/badge/Project-Academic-blue)
-
-**Conception et déploiement d'une infrastructure Cloud AWS sécurisée pour une PME médicale**, à l'aide de Terraform et des services natifs AWS.
-
-> Projet académique réalisé dans le cadre du module **Sécurité dans les Clouds — ING5-SSIR, Tek-Up**.  
-> Le scénario MediCare Tunis utilise exclusivement des données fictives et constitue une preuve de concept (PoC).
+**Projet : MediCare Tunis**  
+**Contexte :** Projet académique – Sécurité dans les Clouds  
+**Formation :** Cycle ingénieur en cybersécurité – Tek-UP  
+**Environnement :** AWS Learner Lab + Terraform
 
 ---
 
-## 📌 Présentation du projet
+## 1. Présentation du projet
 
-MediCare Tunis est un scénario de cabinet médical tunisien souhaitant migrer son système d'information vers AWS tout en renforçant la sécurité de ses applications et de ses données.
+Ce projet consiste à concevoir et déployer une infrastructure Cloud AWS sécurisée pour une PME fictive du secteur médical : **MediCare Tunis**.
 
-L'objectif est de concevoir une infrastructure Cloud qui assure :
+L'objectif est de mettre en place une architecture permettant d'héberger un portail web et une application interne, tout en intégrant des mécanismes de sécurité, de supervision, de détection des menaces et de sauvegarde.
 
-- La protection des applications web et internes.
-- La segmentation du réseau entre les composants publics et privés.
-- Le chiffrement des données au repos et en transit.
-- La journalisation et la surveillance des événements.
-- La détection des activités suspectes.
-- La notification des incidents de sécurité.
-- L'automatisation de certaines actions de réponse aux incidents.
-- La sauvegarde et la protection des données.
+Les données utilisées dans ce projet sont fictives.
 
-L'infrastructure est déployée à l'aide de **Terraform (Infrastructure as Code)** afin de rendre sa configuration reproductible et maintenable.
+### Objectifs principaux
 
-## 🏗️ Architecture de l'infrastructure
+- Concevoir une infrastructure réseau segmentée avec Amazon VPC.
+- Sécuriser les accès web avec AWS WAF et Application Load Balancer.
+- Héberger les applications sur des instances Amazon EC2.
+- Protéger les données stockées dans Amazon S3 avec AWS KMS.
+- Mettre en place la journalisation et la supervision avec CloudTrail et CloudWatch.
+- Automatiser certaines actions de réponse aux incidents.
+- Configurer des mécanismes de sauvegarde avec AWS Backup.
+- Automatiser le déploiement de l'infrastructure avec Terraform.
 
-L'architecture repose sur un réseau AWS isolé dans un VPC, avec une séparation entre les ressources exposées à Internet et les ressources internes.
+---
 
-### Vue globale
+## 2. Architecture AWS
 
-```mermaid
-flowchart TB
-    Internet(("Internet"))
-    WAF["AWS WAF"]
-    ALB["Application Load Balancer<br/>HTTPS : 443"]
+![Architecture AWS sécurisée MediCare Tunis](tf/docs/architecture-medicare-aws.png)
 
-    subgraph AWS["AWS Cloud — MediCare Tunis"]
-        subgraph VPC["VPC — 10.0.0.0/16"]
-            subgraph Public["Sous-réseaux publics"]
-                WEB["EC2 #1 — Web Server<br/>Nginx / HTTPS"]
-                ALB
-            end
+*Vue d'ensemble de l'architecture cible et des principaux flux. Les services optionnels ou désactivés dans AWS Learner Lab ne doivent pas être considérés comme effectivement déployés.*
 
-            subgraph Private["Sous-réseau privé"]
-                APP["EC2 #2 — Application interne"]
-            end
+### 2.1. Composants principaux
 
-            ENDPOINT["S3 Gateway Endpoint"]
-        end
-
-        S3[("Amazon S3<br/>Stockage sécurisé")]
-        KMS["AWS KMS"]
-    end
-
-    Internet --> WAF
-    WAF --> ALB
-    ALB --> WEB
-    WEB -->|"Communication TLS"| APP
-    APP --> ENDPOINT
-    ENDPOINT --> S3
-    S3 -.->|"Chiffrement"| KMS
-```
-
-### Composants principaux
-
-| Composant | Rôle |
+| Service AWS | Rôle |
 |---|---|
-| Amazon VPC | Isolation du réseau AWS |
-| Public Subnets | Hébergement de l'ALB et du serveur Web |
+| Amazon VPC | Isolation du réseau Cloud |
+| Public Subnets | Hébergement du point d'entrée et du serveur Web |
 | Private Subnet | Hébergement de l'application interne |
-| Internet Gateway | Connectivité Internet du réseau public |
-| Application Load Balancer | Point d'entrée HTTPS et distribution du trafic |
-| AWS WAF | Protection contre les requêtes web malveillantes |
-| Amazon EC2 | Hébergement des serveurs Web et applicatif |
-| Amazon S3 | Stockage des données, sauvegardes et journaux |
+| Internet Gateway | Communication avec Internet |
+| Application Load Balancer | Distribution du trafic entrant |
+| AWS WAF | Protection contre les attaques Web |
+| Amazon EC2 | Hébergement des composants applicatifs |
+| Amazon S3 | Stockage des données et des journaux |
+| AWS KMS | Gestion des clés de chiffrement |
 | S3 Gateway Endpoint | Accès privé à S3 depuis le VPC |
-| AWS KMS | Gestion des clés de chiffrement |
+| AWS CloudTrail | Traçabilité des opérations API |
+| Amazon CloudWatch | Supervision et alertes |
+| Amazon SNS | Notification par e-mail |
+| AWS Lambda | Automatisation de certaines réponses |
+| Amazon EventBridge | Déclenchement d'événements |
+| AWS Backup | Gestion des sauvegardes |
 
-### Segmentation réseau
+### 2.2. Flux réseau
 
-Le réseau est organisé autour de trois sous-réseaux :
-
-- **Public Subnet A** : héberge le serveur Web EC2 et participe à l'architecture de l'ALB.
-- **Public Subnet B** : deuxième sous-réseau public situé dans une autre Availability Zone, utilisé par l'ALB.
-- **Private Subnet** : héberge le serveur applicatif interne, sans adresse IP publique.
-
-Les Security Groups limitent les communications entre les différentes couches.
-
-> **Limite de disponibilité :** l'ALB utilise deux sous-réseaux publics situés dans deux Availability Zones, mais les deux instances EC2 restent dans une seule Availability Zone. Le projet ne constitue donc pas une architecture applicative entièrement multi-AZ.
-
----
-
-## 🔐 Sécurité du Cloud
-
-La sécurité est intégrée à plusieurs niveaux de l'infrastructure.
-
-### 1. Sécurité réseau
-
-- Isolation des ressources dans un VPC dédié.
-- Séparation des sous-réseaux publics et privés.
-- Security Groups avec règles d'accès limitées.
-- Restriction des communications entre les serveurs.
-- Fermeture du SSH par défaut.
-- Utilisation d'un S3 Gateway Endpoint pour l'accès à S3.
-
-### 2. Protection des applications Web
-
-**AWS WAF** est associé à l'Application Load Balancer afin de filtrer les requêtes HTTP/HTTPS.
-
-Les mécanismes prévus dans la configuration comprennent :
-
-- AWS Managed Rules.
-- Protection contre certaines requêtes malveillantes.
-- Limitation du nombre de requêtes par adresse IP.
-- Journalisation des requêtes bloquées.
-- Alarmes CloudWatch associées aux événements WAF.
-
-**Application Load Balancer :**
-- Point d'entrée de l'application.
-- Écoute HTTPS sur le port 443 dans le mode sans CloudFront.
-- Transmission du trafic vers le serveur Web EC2.
-
-### 3. Chiffrement et protection des données
-
-| Mécanisme | Utilisation |
-|---|---|
-| AWS KMS | Gestion des clés de chiffrement |
-| SSE-KMS | Chiffrement des données S3 |
-| EBS Encryption | Protection des volumes EC2 |
-| TLS | Protection des communications |
-| S3 Versioning | Conservation des versions des objets |
-| S3 Public Access Block | Blocage de l'accès public |
-| Bucket Policies | Contrôle des accès aux buckets |
-
-Trois buckets S3 sont prévus pour séparer les données applicatives, les sauvegardes et les journaux.
-
-### 4. Gestion des identités et des accès
-
-Le projet prépare une approche basée sur le principe du moindre privilège :
-
-- Rôles IAM dédiés aux composants applicatifs.
-- Politiques IAM adaptées aux besoins des services.
-- Séparation des responsabilités.
-- Protection des ressources sensibles.
-- Préparation de rôles humains avec MFA.
-
-**Limitation AWS Learner Lab :** les rôles IAM personnalisés et IAM Identity Center sont désactivés par défaut. Le projet réutilise le rôle imposé par l'environnement Learner Lab.
-
----
-
-## 🛡️ Détection, supervision et réponse aux incidents
-
-Le projet intègre plusieurs mécanismes de surveillance et de détection.
-
-### Architecture de supervision
-
-```mermaid
-flowchart TB
-    subgraph Sources["Sources de sécurité"]
-        CT["AWS CloudTrail"]
-        CW["Amazon CloudWatch"]
-        GD["Amazon GuardDuty"]
-        CFG["AWS Config"]
-        SH["AWS Security Hub"]
-    end
-
-    EB["Amazon EventBridge"]
-    L["AWS Lambda<br/>Alert Handler"]
-    SNS["Amazon SNS<br/>Notifications e-mail"]
-
-    CT --> CW
-    GD --> EB
-    CFG --> EB
-    SH --> EB
-    EB --> L
-    L --> SNS
-
-    L -.-> Q["Security Group<br/>de quarantaine"]
-    SNS --> MAIL["Notification"]
+```text
+                         INTERNET
+                             |
+                             v
+                         AWS WAF
+                             |
+                             v
+                  Application Load Balancer
+                         HTTPS : 443
+                             |
+                             v
+                   EC2 #1 - Nginx
+                    Public Subnet
+                             |
+                     Communication TLS
+                             |
+                             v
+                  EC2 #2 - Application
+                    Private Subnet
+                             |
+                             v
+                    S3 Gateway Endpoint
+                             |
+                             v
+                       Amazon S3
+                             |
+                             v
+                         AWS KMS
 ```
 
-### Services de surveillance
+### 2.3. Répartition réseau
 
-| Service | Fonction |
+L'infrastructure utilise un VPC avec le bloc CIDR `10.0.0.0/16`.
+
+- Deux sous-réseaux publics répartis sur deux Availability Zones pour l'Application Load Balancer.
+- Un sous-réseau privé pour l'application interne.
+- Une instance EC2 Web dans le sous-réseau public.
+- Une instance EC2 applicative dans le sous-réseau privé.
+
+**Remarque :** L'ALB est réparti sur deux Availability Zones, mais les deux instances EC2 sont situées dans une seule AZ. L'application ne dispose donc pas d'une redondance complète multi-AZ.
+
+---
+
+## 3. Sécurité de l'infrastructure
+
+### 3.1. Sécurité réseau
+
+- Segmentation entre les sous-réseaux publics et privés.
+- Utilisation de Security Groups pour contrôler les communications.
+- Accès à l'application interne limité aux flux autorisés.
+- Communication TLS entre les composants applicatifs.
+- Utilisation d'un S3 Gateway Endpoint pour les accès à Amazon S3.
+
+### 3.2. Sécurité Web
+
+AWS WAF est associé à l'Application Load Balancer afin de filtrer le trafic entrant.
+
+Les mécanismes prévus comprennent :
+
+- Protection contre certaines attaques Web.
+- Règles de filtrage des requêtes.
+- Limitation du débit des requêtes.
+- Journalisation des événements WAF.
+- Alertes CloudWatch liées aux événements de sécurité.
+
+### 3.3. Protection des données
+
+Les données stockées dans Amazon S3 bénéficient de plusieurs mécanismes :
+
+- Chiffrement côté serveur avec AWS KMS.
+- Activation du versioning.
+- Blocage des accès publics.
+- Contrôle des accès aux buckets.
+- Utilisation de politiques de sécurité adaptées.
+
+### 3.4. Gestion des identités et des accès
+
+Le projet prévoit une gestion des permissions basée sur IAM.
+
+Dans l'environnement AWS Learner Lab, le rôle fourni par le laboratoire peut être réutilisé en raison des restrictions de création de rôles personnalisés.
+
+Les rôles IAM personnalisés et AWS IAM Identity Center sont prévus pour une version cible sur un compte AWS standard, mais ne sont pas activés dans la configuration Learner Lab.
+
+---
+
+## 4. Supervision et détection
+
+La supervision repose principalement sur AWS CloudTrail et Amazon CloudWatch.
+
+### AWS CloudTrail
+- Traçabilité des opérations effectuées sur les ressources AWS.
+- Journalisation des appels API.
+- Suivi des événements liés à la sécurité.
+
+### Amazon CloudWatch
+- Centralisation des journaux.
+- Surveillance des métriques.
+- Configuration d'alarmes.
+- Tableau de bord de supervision.
+- Notifications en cas d'événements particuliers.
+
+### Services complémentaires prévus
+
+Le projet comporte également des composants optionnels de détection et de conformité :
+
+- Amazon GuardDuty.
+- AWS Config.
+- AWS Security Hub.
+- Amazon Inspector.
+
+**Attention :** leur disponibilité dépend des autorisations du Learner Lab et de leur activation dans la configuration Terraform. Ils ne doivent être présentés comme déployés qu'après vérification.
+
+---
+
+## 5. Réponse aux incidents
+
+Le projet prévoit une automatisation de certaines actions de réponse aux incidents.
+
+Le mécanisme repose sur les composants suivants :
+
+```text
+Événement de sécurité
+        |
+        v
+   EventBridge
+        |
+        v
+      Lambda
+        |
+        v
+       SNS
+        |
+        v
+Notification par e-mail
+```
+
+Une fonctionnalité d'auto-confinement est également prévue pour certains événements de sécurité, selon les conditions configurées dans le projet.
+
+Un script de réponse manuelle aux incidents est disponible dans le dossier `scripts/`.
+
+---
+
+## 6. Sauvegarde et restauration
+
+AWS Backup est utilisé pour organiser les sauvegardes des ressources prises en charge.
+
+Le projet comprend également des scripts permettant de faciliter les opérations de sauvegarde et de restauration des données S3.
+
+Les objectifs sont :
+
+- Préserver la disponibilité des données.
+- Réduire les risques de perte de données.
+- Faciliter la restauration.
+- Améliorer la continuité des services.
+
+La durée de conservation configurée pour le plan de sauvegarde est de 35 jours.
+
+---
+
+## 7. Technologies utilisées
+
+| Catégorie | Technologies |
 |---|---|
-| AWS CloudTrail | Traçabilité des événements et des appels API |
-| Amazon CloudWatch | Journaux, métriques, alarmes et dashboard |
-| Amazon GuardDuty | Détection des menaces et activités suspectes |
-| AWS Config | Suivi de la configuration et règles de conformité |
-| AWS Security Hub | Centralisation des résultats de sécurité |
-| Amazon EventBridge | Déclenchement d'événements |
-| AWS Lambda | Traitement automatisé des alertes |
-| Amazon SNS | Envoi de notifications par e-mail |
-
-### Automatisation de la réponse aux incidents
-
-Une fonction AWS Lambda est prévue pour traiter les événements de sécurité transmis par EventBridge.
-
-Pour les constats GuardDuty correspondant aux critères configurés, notamment une sévérité supérieure ou égale à 7, le mécanisme peut isoler une instance EC2 du projet en lui associant un Security Group de quarantaine.
-
-Le mécanisme comprend :
-
-1. Réception d'un événement de sécurité.
-2. Transmission de l'événement par EventBridge.
-3. Analyse et traitement par Lambda.
-4. Vérification de l'instance concernée.
-5. Application du Security Group de quarantaine si les conditions sont réunies.
-6. Envoi d'une notification via SNS.
-
-Le script `scripts/incident_response.sh` fournit également des actions de réponse manuelle aux incidents.
-
-> Amazon Inspector est présent dans le code Terraform, mais désactivé par défaut dans le Learner Lab en raison des restrictions de permissions.
+| Cloud Computing | AWS |
+| Infrastructure as Code | Terraform |
+| Réseau | Amazon VPC, Subnets, Internet Gateway |
+| Sécurité Web | AWS WAF, Application Load Balancer |
+| Calcul | Amazon EC2 |
+| Stockage | Amazon S3 |
+| Chiffrement | AWS KMS |
+| Supervision | CloudWatch, CloudTrail |
+| Automatisation | AWS Lambda, EventBridge |
+| Notifications | Amazon SNS |
+| Sauvegarde | AWS Backup |
+| Scripts | Python, Bash |
 
 ---
 
-## 💾 Sauvegarde et continuité
-
-Le projet prévoit une stratégie de sauvegarde pour améliorer la protection et la récupération des données.
-
-Les mécanismes comprennent :
-
-- AWS Backup Vault.
-- Planification des sauvegardes.
-- Rétention configurable des points de restauration.
-- Stockage séparé des sauvegardes.
-- Scripts de sauvegarde et de restauration S3.
-
-La durée de rétention par défaut des points de restauration AWS Backup est de 35 jours.
-
----
-
-## ⚙️ Infrastructure as Code — Terraform
-
-L'ensemble de l'infrastructure est organisé en fichiers Terraform afin de séparer les responsabilités et faciliter la maintenance.
-
-### Structure du projet
+## 8. Structure du projet
 
 ```text
 Terraform_AWS_PME_MediCare_Tunis/
 │
-└── tf/
-    │
-    ├── versions.tf
-    ├── variables.tf
-    ├── data.tf
-    ├── network.tf
-    ├── edge.tf
-    ├── compute.tf
-    ├── storage.tf
-    ├── iam.tf
-    ├── identity_center.tf
-    ├── monitoring.tf
-    ├── detection.tf
-    ├── backup.tf
-    ├── outputs.tf
-    │
-    ├── lambda/
-    │   └── alert_handler.py
-    │
-    ├── scripts/
-    │   ├── security_audit.py
-    │   ├── incident_response.sh
-    │   ├── backup_s3.sh
-    │   └── restore_backup.sh
-    │
-    ├── templates/
-    │   ├── app_userdata.sh.tftpl
-    │   └── web_userdata.sh.tftpl
-    │
-    └── docs/
-        ├── CONFORMITE_CAHIER_DES_CHARGES.md
-        └── politiques_iam.md
+├── versions.tf
+├── variables.tf
+├── data.tf
+├── terraform.tfvars.example
+│
+├── network.tf
+├── edge.tf
+├── compute.tf
+├── storage.tf
+├── monitoring.tf
+├── detection.tf
+├── backup.tf
+├── iam.tf
+├── identity_center.tf
+│
+├── templates/
+│
+├── lambda/
+│
+├── scripts/
+│   ├── security_audit.py
+│   ├── incident_response.sh
+│   ├── backup_s3.sh
+│   └── restore_backup.sh
+│
+├── docs/
+│   ├── architecture-medicare-aws.png
+│   └── CONFORMITE_CAHIER_DES_CHARGES.md
+│
+└── README.md
 ```
 
-### Description des fichiers
-
-| Fichier | Description |
-|---|---|
-| `versions.tf` | Configuration Terraform et providers |
-| `variables.tf` | Variables et paramètres du projet |
-| `data.tf` | Informations et ressources AWS existantes |
-| `network.tf` | VPC, subnets, routes, Security Groups et endpoint S3 |
-| `edge.tf` | ALB, AWS WAF et configuration TLS |
-| `compute.tf` | Instances EC2 et configuration des serveurs |
-| `storage.tf` | Buckets S3, KMS et politiques de stockage |
-| `iam.tf` | Rôles et politiques IAM |
-| `identity_center.tf` | Configuration préparée pour IAM Identity Center |
-| `monitoring.tf` | CloudTrail, CloudWatch et SNS |
-| `detection.tf` | GuardDuty, Config, Security Hub, EventBridge et Lambda |
-| `backup.tf` | Configuration AWS Backup |
-| `outputs.tf` | Informations de sortie Terraform |
-
 ---
 
-## 🧰 Technologies utilisées
-
-| Catégorie | Technologies |
-|---|---|
-| Cloud Computing | Amazon Web Services (AWS) |
-| Infrastructure as Code | Terraform |
-| Réseau | VPC, Subnets, Route Tables, Security Groups |
-| Compute | Amazon EC2 |
-| Load Balancing | Application Load Balancer |
-| Web Security | AWS WAF |
-| Stockage | Amazon S3 |
-| Chiffrement | AWS KMS, TLS |
-| IAM | AWS IAM |
-| Monitoring | CloudWatch, CloudTrail |
-| Threat Detection | GuardDuty, Security Hub, AWS Config |
-| Automation | AWS Lambda, EventBridge |
-| Notifications | Amazon SNS |
-| Backup | AWS Backup |
-| Scripting | Python, Bash |
-
----
-
-## 🚀 Installation et déploiement
+## 9. Installation et déploiement
 
 ### Prérequis
 
-- Un compte AWS Academy Learner Lab ou un compte AWS disposant des permissions nécessaires.
+- Un compte AWS Learner Lab actif.
 - Terraform version 1.5 ou supérieure.
 - AWS CLI.
-- Identifiants temporaires AWS valides.
-- Une adresse e-mail pour recevoir les alertes SNS.
+- Git.
 
-### 1. Cloner le dépôt
+### Étape 1 : Configuration AWS
+
+Démarrer AWS Learner Lab, puis accéder à :
+
+`AWS Details → AWS CLI → Show`
+
+Récupérer les identifiants temporaires et configurer AWS CLI avec les informations fournies, notamment le `aws_session_token`.
+
+### Étape 2 : Cloner le dépôt
 
 ```bash
-git clone https://github.com/maissahamdi047-sys/Terraform_AWS_MediCare_Tunis.git
-cd Terraform_AWS_MediCare_Tunis/tf
+git clone <URL_DU_DEPOT>
+cd Terraform_AWS_PME_MediCare_Tunis
 ```
 
-### 2. Configurer les variables
-
-Créer le fichier de configuration à partir du modèle :
+### Étape 3 : Configurer Terraform
 
 ```bash
 cp terraform.tfvars.example terraform.tfvars
 ```
 
-Modifier les variables nécessaires, notamment :
+Modifier les variables nécessaires, notamment l'adresse e-mail destinée aux notifications.
 
-```hcl
-project_name = "medicare-tunis"
-aws_region   = "us-east-1"
-alert_email  = "votre.email@exemple.com"
-
-enable_cloudfront = false
-```
-
-Ne jamais publier le fichier `terraform.tfvars` contenant les paramètres personnels ou sensibles.
-
-### 3. Configurer les identifiants AWS
-
-Configurer les identifiants temporaires fournis par AWS Learner Lab à l'aide de l'AWS CLI.
-
-Vérifier l'identité AWS :
-
-```bash
-aws sts get-caller-identity
-```
-
-### 4. Initialiser Terraform
+### Étape 4 : Initialiser Terraform
 
 ```bash
 terraform init
 ```
 
-### 5. Vérifier la configuration
+### Étape 5 : Vérifier la configuration
 
 ```bash
 terraform fmt -recursive
 terraform validate
-```
-
-### 6. Prévisualiser le déploiement
-
-```bash
 terraform plan
 ```
 
-### 7. Déployer l'infrastructure
+### Étape 6 : Déployer l'infrastructure
 
 ```bash
 terraform apply
 ```
 
-Confirmer l'opération lorsque Terraform le demande.
+Confirmer l'exécution lorsque Terraform le demande.
 
-### 8. Consulter les informations de sortie
+### Étape 7 : Vérifier le déploiement
 
 ```bash
 terraform output
 ```
 
-Pour récupérer l'URL de l'application :
+Vérifier notamment les informations de connexion à l'application et les ressources créées.
 
-```bash
-terraform output -raw web_url
-```
-
-Pour consulter l'adresse IP du serveur Web :
-
-```bash
-terraform output -raw web_public_ip
-```
-
-### 9. Confirmer l'abonnement SNS
-
-Un e-mail de confirmation est envoyé à l'adresse configurée dans `alert_email`. Il faut confirmer cet abonnement pour recevoir les notifications.
+**Important :** AWS Learner Lab impose certaines restrictions sur les services et les permissions. Si un service est refusé, vérifier les variables d'activation dans `terraform.tfvars` et adapter la configuration.
 
 ---
 
-## 🧪 Tests et vérifications
+## 10. Tests et validation
 
-Les tests suivants permettent de vérifier les principaux mécanismes de sécurité. Ils doivent être réalisés uniquement sur l'environnement AWS du projet.
+Les tests suivants permettent de vérifier différents aspects de l'infrastructure.
 
-| Objectif | Vérification |
+| Test | Objectif |
 |---|---|
-| Connectivité de l'application | Consulter `terraform output -raw web_url` |
-| Protection WAF | Vérifier les journaux WAF dans CloudWatch |
-| HTTPS | Vérifier l'accès HTTPS à l'ALB |
-| Restriction SSH | Vérifier les règles du Security Group Web |
-| Segmentation réseau | Examiner les règles entre Web EC2 et App EC2 |
-| Chiffrement S3 | Vérifier la configuration SSE-KMS |
-| Accès privé S3 | Vérifier le S3 Gateway Endpoint |
-| Journalisation | Consulter les événements CloudTrail |
-| Alarmes | Vérifier les alarmes CloudWatch |
-| Notifications | Vérifier la réception des e-mails SNS |
-| Sauvegarde | Vérifier les points de restauration AWS Backup |
-| Audit de sécurité | Exécuter `security_audit.py` |
+| Accès HTTPS à l'ALB | Vérifier l'accessibilité du portail |
+| Association WAF | Vérifier la protection du point d'entrée |
+| Segmentation réseau | Vérifier les restrictions entre les sous-réseaux |
+| SSH | Vérifier que les accès non autorisés sont bloqués |
+| Communication TLS interne | Vérifier la communication entre les composants |
+| Chiffrement S3 | Vérifier la configuration KMS |
+| CloudTrail | Vérifier la journalisation des opérations |
+| CloudWatch | Vérifier les métriques et les alarmes |
+| SNS | Vérifier la réception des notifications |
+| AWS Backup | Vérifier la configuration des sauvegardes |
 
-Exécuter le script d'audit :
+Exemple de vérification de l'accès Web :
 
 ```bash
-python3 scripts/security_audit.py --project medicare-tunis
+terraform output web_url
 ```
 
-Les scripts de sauvegarde et de réponse aux incidents sont disponibles dans le dossier `scripts/`.
+Exemple de vérification des ressources :
+
+```bash
+terraform state list
+```
 
 ---
 
-## ⚠️ Limites et choix techniques
+## 11. Limites et compromis techniques
 
-Ce projet est une preuve de concept réalisée dans un environnement AWS Learner Lab. Certaines fonctionnalités dépendent des permissions et des services autorisés par cet environnement.
+Certaines fonctionnalités sont adaptées aux contraintes de l'environnement AWS Learner Lab.
 
-| Élément | État dans la configuration |
-|---|---|
-| CloudFront | Désactivé (`enable_cloudfront = false`) |
-| ALB | Activé par défaut |
-| AWS WAF | Activé avec l'ALB |
-| Amazon Inspector | Désactivé par défaut |
-| IAM Identity Center | Désactivé par défaut |
-| Rôles IAM personnalisés | Désactivés par défaut |
-| Multi-AZ applicatif | Non implémenté |
-| NAT Gateway | Non déployé |
+- **CloudFront :** désactivé dans la configuration actuelle.
+- **Multi-AZ :** l'ALB utilise deux AZ, mais les deux instances EC2 restent dans une seule AZ.
+- **NAT Gateway :** aucun NAT Gateway n'est déployé dans la configuration analysée.
+- **AWS Inspector :** désactivé par défaut en raison des restrictions du laboratoire.
+- **IAM Identity Center :** non activé dans la configuration Learner Lab.
+- **Rôles IAM personnalisés :** non activés dans cette configuration.
+- **Certificats TLS :** certains certificats utilisés dans le laboratoire peuvent être auto-signés et déclencher un avertissement du navigateur.
+- **Buckets S3 :** leur suppression peut nécessiter une intervention manuelle selon leur configuration de rétention.
 
-Autres compromis :
-
-- Le certificat utilisé dans le mode ALB sans CloudFront est auto-signé : les navigateurs peuvent afficher un avertissement de confiance.
-- Les communications internes utilisent TLS, mais la configuration doit être évaluée avant une utilisation en production.
-- L'ALB utilise deux sous-réseaux publics dans deux Availability Zones, mais les instances Web et App ne sont pas réparties sur plusieurs AZ.
-- L'instance applicative privée ne dispose pas d'un accès Internet via NAT Gateway.
-- Certains services AWS peuvent être refusés par les politiques du Learner Lab.
-- La configuration IAM conforme au moindre privilège est préparée dans le code, mais les restrictions du Lab imposent l'utilisation de son rôle existant.
-
-Les composants désactivés ou indisponibles doivent être présentés comme des éléments préparés ou comme des améliorations de l'architecture cible, et non comme des fonctionnalités effectivement déployées.
+Ces limites doivent être prises en compte lors de la présentation du projet et de l'évaluation de son niveau de déploiement réel.
 
 ---
 
-## 🧹 Nettoyage des ressources
+## 12. Coûts et nettoyage
+
+Même dans un environnement de laboratoire, certains services AWS peuvent entraîner des coûts ou consommer des crédits.
+
+Il est recommandé de vérifier les ressources actives et les tarifs AWS avant chaque déploiement.
 
 Pour supprimer les ressources gérées par Terraform :
 
@@ -484,70 +400,45 @@ Pour supprimer les ressources gérées par Terraform :
 terraform destroy
 ```
 
-**Attention :** les buckets S3 sont configurés pour être conservés lors de la destruction de l'infrastructure. Il faut vérifier leur contenu et les supprimer manuellement depuis la console AWS si leur suppression est souhaitée.
+Les buckets S3 configurés avec une politique de conservation peuvent nécessiter une suppression manuelle après vidage de leur contenu.
 
-Les ressources et les données importantes doivent être sauvegardées avant toute opération de nettoyage.
+**Attention :** conserver le fichier `terraform.tfstate` dans le même dossier de travail. Il permet à Terraform de suivre les ressources déployées.
 
----
+Ne jamais publier les fichiers suivants sur GitHub :
 
-## 🔒 Bonnes pratiques Git et sécurité
-
-Avant de publier le projet sur GitHub :
-
-- Ne jamais publier `terraform.tfstate` ou `terraform.tfstate.backup`.
-- Ne jamais publier `terraform.tfvars`.
-- Ne jamais publier des clés privées ou des identifiants AWS.
-- Conserver uniquement `terraform.tfvars.example` avec des valeurs fictives.
-- Vérifier les fichiers suivis par Git avant chaque `git push`.
-
-Exemple de `.gitignore` :
-
-```gitignore
-.terraform/
-*.tfstate
-*.tfstate.*
-terraform.tfvars
-terraform.tfvars.json
-*.tfplan
-crash.log
-crash.*.log
-.env
-.env.*
-*.pem
-*.key
-*.p12
-*.pfx
-```
-
-Si un fichier sensible a déjà été publié dans l'historique Git, l'ajout au `.gitignore` ne suffit pas : il faut traiter son retrait de l'historique et renouveler les identifiants exposés.
+- `terraform.tfstate`
+- `terraform.tfstate.backup`
+- `terraform.tfvars`
+- Les identifiants AWS
+- Les clés et secrets
 
 ---
 
-## 🎯 Objectifs pédagogiques
+## 13. Objectifs pédagogiques
 
 Ce projet permet de mettre en pratique plusieurs compétences :
 
-- Conception d'une architecture Cloud AWS.
-- Déploiement automatisé avec Terraform.
-- Segmentation et sécurisation d'un réseau VPC.
-- Protection d'applications Web avec AWS WAF.
-- Gestion des identités et des permissions IAM.
-- Chiffrement des données avec AWS KMS.
-- Centralisation des journaux et supervision.
-- Détection des menaces et gestion des alertes.
-- Automatisation de la réponse aux incidents.
-- Sauvegarde et continuité des services.
-
-## 👩‍💻 Auteur
-
-**Maissa Hamdi**
-
-Étudiante en ingénierie informatique — spécialité cybersécurité  
-Tek-Up — Tunisie
-
-- GitHub : [maissahamdi047-sys](https://github.com/maissahamdi047-sys)
-- LinkedIn : [Maissa Hamdi](https://www.linkedin.com/in/maissa-hamdi-04a75a390/)
+- Conception d'architectures Cloud AWS.
+- Infrastructure as Code avec Terraform.
+- Segmentation et sécurisation réseau.
+- Protection des applications Web.
+- Gestion des identités et des permissions.
+- Chiffrement et protection des données.
+- Supervision et journalisation.
+- Détection et réponse aux incidents.
+- Automatisation des opérations de sécurité.
 
 ---
 
-*Projet académique — Sécurité dans les Clouds — MediCare Tunis.*
+## 14. Conclusion
+
+Le projet **MediCare Tunis** propose une infrastructure Cloud AWS conçue autour de la sécurité, de la supervision et de la protection des données.
+
+L'utilisation de Terraform permet d'automatiser la création et la gestion des ressources, tandis que les services de sécurité AWS contribuent à renforcer la protection de l'environnement.
+
+Ce projet constitue une mise en pratique des concepts de **Cloud Security, Infrastructure as Code et Security Automation** dans un scénario réaliste de migration vers le Cloud.
+
+---
+
+**Projet académique – Tek-UP**  
+*Infrastructure AWS sécurisée pour une PME – MediCare Tunis*
